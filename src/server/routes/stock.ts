@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Env } from '../../env';
 import type { AuthVariables } from '../auth';
-import { todayMYT } from '../lib/dates';
+import { isValidISODate, todayMYT } from '../lib/dates';
 
 export const ADJUSTMENT_REASONS = [
   'breakage',
@@ -234,8 +234,11 @@ stockRoutes.post('/adjustments', async (c) => {
     typeof body.adjusted_at === 'string' && body.adjusted_at.trim() !== ''
       ? body.adjusted_at.trim()
       : todayMYT();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(adjustedAt)) {
-    return c.json({ error: 'Adjustment date must be in YYYY-MM-DD format' }, 400);
+  if (!isValidISODate(adjustedAt)) {
+    return c.json(
+      { error: 'Adjustment date must be a valid YYYY-MM-DD calendar date' },
+      400
+    );
   }
 
   const notes = typeof body.notes === 'string' ? body.notes.trim() : '';

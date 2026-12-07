@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Env } from '../../env';
 import type { AuthVariables } from '../auth';
-import { todayMYT } from '../lib/dates';
+import { isValidISODate, todayMYT } from '../lib/dates';
 import { toSen } from '../lib/money';
 import { suggestedUli } from '../lib/uli';
 import { resolvePaymentState } from './payments';
@@ -257,8 +257,8 @@ async function validateAndResolveOrderInput(
     typeof body.order_date === 'string' && body.order_date.trim() !== ''
       ? body.order_date.trim()
       : todayMYT();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(orderDate)) {
-    throw new Error('Order date must be in YYYY-MM-DD format');
+  if (!isValidISODate(orderDate)) {
+    throw new Error('Order date must be a valid YYYY-MM-DD calendar date');
   }
 
   if (!Array.isArray(body.items) || body.items.length === 0) {
@@ -592,16 +592,17 @@ ordersRoutes.put('/:id', async (c) => {
     );
   }
 
-  // Reconcilepayment_status if total changed relative to existing amount_paid_sen
+  // Reconcile amount_paid_sen and payment_status if total changed relative to existing amount_paid_sen
   const newSubtotal = parsed.resolvedItems.reduce(
     (sum, it) => sum + it.quantityBalang * it.unitPriceSen,
     0
   );
   const newTotal = newSubtotal + parsed.deliveryChargeSen;
+  const nextAmountPaidSen = Math.min(existing.amount_paid_sen, newTotal);
   let nextPaymentStatus: PaymentStatus = existing.payment_status;
-  if (existing.amount_paid_sen <= 0) {
+  if (nextAmountPaidSen <= 0) {
     nextPaymentStatus = 'unpaid';
-  } else if (existing.amount_paid_sen >= newTotal && newTotal > 0) {
+  } else if (nextAmountPaidSen >= newTotal && newTotal > 0) {
     nextPaymentStatus = 'paid';
   } else {
     nextPaymentStatus = 'deposit';
@@ -618,6 +619,7 @@ ordersRoutes.put('/:id', async (c) => {
            notes = ?,
            order_date = ?,
            payment_status = ?,
+           amount_paid_sen = ?,
            updated_at = datetime('now')
        WHERE id = ?`
     ).bind(
@@ -629,6 +631,7 @@ ordersRoutes.put('/:id', async (c) => {
       parsed.notes,
       parsed.orderDate,
       nextPaymentStatus,
+      nextAmountPaidSen,
       id
     ),
     c.env.DB.prepare(`DELETE FROM order_items WHERE order_id = ?`).bind(id),
@@ -666,8 +669,28 @@ ordersRoutes.put('/:id', async (c) => {
 
   await c.env.DB.batch(statements);
 
+  const warnings: string[] = [];
+  if (existing.status === 'Selesai') {
+    const productIds = Array.from(
+      new Set(parsed.resolvedItems.map((it) => it.productId))
+    );
+    const placeholders = productIds.map(() => '?').join(', ');
+    const { results: updatedProducts } = await c.env.DB.prepare(
+      `SELECT name, stock_balang FROM products WHERE id IN (${placeholders})`
+    )
+      .bind(...productIds)
+      .all<{ name: string; stock_balang: number }>();
+    for (const prod of updatedProducts) {
+      if (prod.stock_balang < 0) {
+        warnings.push(
+          `"${prod.name}" stock is now ${prod.stock_balang} balang. Record an uli doh batch to replenish stock.`
+        );
+      }
+    }
+  }
+
   const order = await fetchOrderById(c.env.DB, id);
-  return c.json({ order });
+  return c.json({ order, warnings });
 });
 
 ordersRoutes.patch('/:id/status', async (c) => {

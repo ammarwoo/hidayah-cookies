@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Env } from '../../env';
 import type { AuthVariables } from '../auth';
-import { todayMYT } from '../lib/dates';
+import { isValidISODate, todayMYT } from '../lib/dates';
 import { suggestedUli } from '../lib/uli';
 
 export interface ProductionBatchDetail {
@@ -221,8 +221,11 @@ productionRoutes.post('/', async (c) => {
     typeof body.batch_date === 'string' && body.batch_date.trim() !== ''
       ? body.batch_date.trim()
       : todayMYT();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(batchDate)) {
-    return c.json({ error: 'Batch date must be in YYYY-MM-DD format' }, 400);
+  if (!isValidISODate(batchDate)) {
+    return c.json(
+      { error: 'Batch date must be a valid YYYY-MM-DD calendar date' },
+      400
+    );
   }
 
   const notes = typeof body.notes === 'string' ? body.notes.trim() : '';
