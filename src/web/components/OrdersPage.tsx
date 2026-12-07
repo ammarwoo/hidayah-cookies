@@ -1,5 +1,6 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { formatRM, senToInputRM } from '../lib/money';
+import { toWhatsAppUrl } from '../lib/whatsapp';
 import type { ProductItem } from './ProductsPage';
 
 export type OrderStatus =
@@ -984,7 +985,25 @@ export function OrdersPage() {
                     </div>
                     <p className="mt-0.5 text-xs text-stone-500">
                       {order.order_date}
-                      {order.customer_phone ? ` · ${order.customer_phone}` : ''}
+                      {order.customer_phone ? (
+                        <>
+                          {' · '}
+                          {toWhatsAppUrl(order.customer_phone) ? (
+                            <a
+                              href={toWhatsAppUrl(order.customer_phone)!}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="font-semibold text-emerald-700 underline"
+                            >
+                              {order.customer_phone}
+                            </a>
+                          ) : (
+                            order.customer_phone
+                          )}
+                        </>
+                      ) : (
+                        ''
+                      )}
                       {` · ${order.fulfillment_type === 'delivery' ? 'Delivery' : 'Pickup'}`}
                     </p>
                   </div>
