@@ -329,13 +329,55 @@ export const ordersRoutes = new Hono<{
 }>();
 
 ordersRoutes.get('/', async (c) => {
+  const statusFilter = c.req.query('status')?.trim();
+  const monthFilter = c.req.query('month')?.trim();
+  const searchQuery = c.req.query('q')?.trim();
+
+  const whereClauses: string[] = [];
+  const params: unknown[] = [];
+
+  if (statusFilter) {
+    if (statusFilter === 'active') {
+      whereClauses.push(`status IN ('Baru', 'Dalam proses', 'Siap')`);
+    } else if ((ORDER_STATUSES as readonly string[]).includes(statusFilter)) {
+      whereClauses.push(`status = ?`);
+      params.push(statusFilter);
+    } else {
+      return c.json({ error: `Invalid status filter: ${statusFilter}` }, 400);
+    }
+  }
+
+  if (monthFilter) {
+    if (!/^\d{4}-\d{2}$/.test(monthFilter)) {
+      return c.json({ error: 'Month filter must be YYYY-MM' }, 400);
+    }
+    whereClauses.push(`substr(order_date, 1, 7) = ?`);
+    params.push(monthFilter);
+  }
+
+  if (searchQuery) {
+    whereClauses.push(
+      `(customer_name LIKE ? OR customer_phone LIKE ? OR notes LIKE ?)`
+    );
+    const pattern = `%${searchQuery}%`;
+    params.push(pattern, pattern, pattern);
+  }
+
+  const whereSql =
+    whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+
   const { results: orderRows } = await c.env.DB.prepare(
-    `SELECT * FROM orders ORDER BY order_date DESC, id DESC`
-  ).all<OrderRow>();
+    `SELECT * FROM orders ${whereSql} ORDER BY order_date DESC, id DESC`
+  )
+    .bind(...params)
+    .all<OrderRow>();
 
   if (orderRows.length === 0) {
     return c.json({ orders: [] });
   }
+
+  const orderIds = orderRows.map((o) => o.id);
+  const placeholders = orderIds.map(() => '?').join(', ');
 
   const { results: itemRows } = await c.env.DB.prepare(
     `SELECT
@@ -349,8 +391,11 @@ ordersRoutes.get('/', async (c) => {
        p.balang_per_uli AS balang_per_uli
      FROM order_items oi
      LEFT JOIN products p ON p.id = oi.product_id
+     WHERE oi.order_id IN (${placeholders})
      ORDER BY oi.id ASC`
-  ).all<OrderItemRow>();
+  )
+    .bind(...orderIds)
+    .all<OrderItemRow>();
 
   return c.json({ orders: hydrateOrders(orderRows, itemRows) });
 });
@@ -536,4 +581,115 @@ ordersRoutes.put('/:id', async (c) => {
 
   const order = await fetchOrderById(c.env.DB, id);
   return c.json({ order });
+});
+
+ordersRoutes.patch('/:id/status', async (c) => {
+  const id = Number(c.req.param('id'));
+  if (!Number.isInteger(id) || id <= 0) {
+    return c.json({ error: 'Invalid order ID' }, 400);
+  }
+
+  let body: { status?: unknown };
+  try {
+    body = (await c.req.json()) as { status?: unknown };
+  } catch {
+    return c.json({ error: 'Invalid JSON request body' }, 400);
+  }
+
+  const nextStatusRaw = typeof body.status === 'string' ? body.status.trim() : '';
+  if (!(ORDER_STATUSES as readonly string[]).includes(nextStatusRaw)) {
+    return c.json(
+      { error: `Status must be one of: ${ORDER_STATUSES.join(', ')}` },
+      400
+    );
+  }
+  const nextStatus = nextStatusRaw as OrderStatus;
+
+  const existing = await fetchOrderById(c.env.DB, id);
+  if (!existing) {
+    return c.json({ error: 'Order not found' }, 404);
+  }
+
+  if (existing.status === nextStatus) {
+    return c.json({ order: existing, warnings: [] });
+  }
+
+  const statements: D1PreparedStatement[] = [];
+  const movingToSelesai = existing.status !== 'Selesai' && nextStatus === 'Selesai';
+  const leavingSelesai = existing.status === 'Selesai' && nextStatus !== 'Selesai';
+
+  if (movingToSelesai) {
+    statements.push(
+      c.env.DB.prepare(
+        `UPDATE orders
+         SET status = 'Selesai',
+             completed_at = datetime('now'),
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).bind(id)
+    );
+    for (const item of existing.items) {
+      statements.push(
+        c.env.DB.prepare(
+          `UPDATE products
+           SET stock_balang = stock_balang - ?,
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).bind(item.quantity_balang, item.product_id)
+      );
+    }
+  } else if (leavingSelesai) {
+    statements.push(
+      c.env.DB.prepare(
+        `UPDATE orders
+         SET status = ?,
+             completed_at = NULL,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).bind(nextStatus, id)
+    );
+    for (const item of existing.items) {
+      statements.push(
+        c.env.DB.prepare(
+          `UPDATE products
+           SET stock_balang = stock_balang + ?,
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).bind(item.quantity_balang, item.product_id)
+      );
+    }
+  } else {
+    statements.push(
+      c.env.DB.prepare(
+        `UPDATE orders
+         SET status = ?,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).bind(nextStatus, id)
+    );
+  }
+
+  await c.env.DB.batch(statements);
+
+  const warnings: string[] = [];
+  if (movingToSelesai && existing.items.length > 0) {
+    const productIds = Array.from(new Set(existing.items.map((it) => it.product_id)));
+    const placeholders = productIds.map(() => '?').join(', ');
+    const { results: updatedProducts } = await c.env.DB.prepare(
+      `SELECT name, stock_balang FROM products WHERE id IN (${placeholders})`
+    )
+      .bind(...productIds)
+      .all<{ name: string; stock_balang: number }>();
+
+    for (const prod of updatedProducts) {
+      if (prod.stock_balang < 0) {
+        warnings.push(
+          `"${prod.name}" stock is now ${prod.stock_balang} balang. Record an uli doh batch to replenish stock.`
+        );
+      }
+    }
+  }
+
+  const order = await fetchOrderById(c.env.DB, id);
+  return c.json({ order, warnings });
 });
