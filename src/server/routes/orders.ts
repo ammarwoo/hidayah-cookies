@@ -4,6 +4,7 @@ import type { AuthVariables } from '../auth';
 import { todayMYT } from '../lib/dates';
 import { toSen } from '../lib/money';
 import { suggestedUli } from '../lib/uli';
+import { resolvePaymentState } from './payments';
 
 export const WALK_IN_CUSTOMER = 'Jualan terus';
 
@@ -95,6 +96,10 @@ interface OrderPayload {
   customer_name?: unknown;
   is_walk_in?: unknown;
   customer_phone?: unknown;
+  status?: unknown;
+  payment_status?: unknown;
+  amount_paid_sen?: unknown;
+  amount_paid_rm?: unknown;
   fulfillment_type?: unknown;
   delivery_charge_sen?: unknown;
   delivery_charge_rm?: unknown;
@@ -330,6 +335,7 @@ export const ordersRoutes = new Hono<{
 
 ordersRoutes.get('/', async (c) => {
   const statusFilter = c.req.query('status')?.trim();
+  const paymentFilter = c.req.query('payment_status')?.trim();
   const monthFilter = c.req.query('month')?.trim();
   const searchQuery = c.req.query('q')?.trim();
 
@@ -344,6 +350,19 @@ ordersRoutes.get('/', async (c) => {
       params.push(statusFilter);
     } else {
       return c.json({ error: `Invalid status filter: ${statusFilter}` }, 400);
+    }
+  }
+
+  if (paymentFilter) {
+    if (paymentFilter === 'unsettled') {
+      whereClauses.push(
+        `payment_status IN ('unpaid', 'deposit') AND status != 'Dibatalkan'`
+      );
+    } else if ((PAYMENT_STATUSES as readonly string[]).includes(paymentFilter)) {
+      whereClauses.push(`payment_status = ?`);
+      params.push(paymentFilter);
+    } else {
+      return c.json({ error: `Invalid payment filter: ${paymentFilter}` }, 400);
     }
   }
 
@@ -431,26 +450,64 @@ ordersRoutes.post('/', async (c) => {
     );
   }
 
+  const initialStatusRaw =
+    body.status === undefined ? 'Baru' : String(body.status).trim();
+  if (!(ORDER_STATUSES as readonly string[]).includes(initialStatusRaw)) {
+    return c.json(
+      { error: `Status must be one of: ${ORDER_STATUSES.join(', ')}` },
+      400
+    );
+  }
+  const initialStatus = initialStatusRaw as OrderStatus;
+
+  const subtotalSen = parsed.resolvedItems.reduce(
+    (sum, it) => sum + it.quantityBalang * it.unitPriceSen,
+    0
+  );
+  const totalSen = subtotalSen + parsed.deliveryChargeSen;
+
+  let initialPayment: { paymentStatus: PaymentStatus; amountPaidSen: number };
+  try {
+    initialPayment = resolvePaymentState(totalSen, {
+      payment_status: body.payment_status,
+      amount_paid_sen: body.amount_paid_sen,
+      amount_paid_rm: body.amount_paid_rm,
+    });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : 'Invalid payment input' },
+      400
+    );
+  }
+
   const inserted = await c.env.DB.prepare(
     `INSERT INTO orders (
        customer_name,
        customer_phone,
+       status,
+       payment_status,
+       amount_paid_sen,
        fulfillment_type,
        delivery_charge_sen,
        delivery_cost_sen,
        notes,
-       order_date
-     ) VALUES (?, ?, ?, ?, ?, ?, ?)
+       order_date,
+       completed_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'Selesai' THEN datetime('now') ELSE NULL END)
      RETURNING id`
   )
     .bind(
       parsed.customerName,
       parsed.customerPhone,
+      initialStatus,
+      initialPayment.paymentStatus,
+      initialPayment.amountPaidSen,
       parsed.fulfillmentType,
       parsed.deliveryChargeSen,
       parsed.deliveryCostSen,
       parsed.notes,
-      parsed.orderDate
+      parsed.orderDate,
+      initialStatus
     )
     .first<{ id: number }>();
 
@@ -458,7 +515,7 @@ ordersRoutes.post('/', async (c) => {
     return c.json({ error: 'Failed to create order' }, 500);
   }
 
-  const itemStatements = parsed.resolvedItems.map((item) =>
+  const statements: D1PreparedStatement[] = parsed.resolvedItems.map((item) =>
     c.env.DB.prepare(
       `INSERT INTO order_items (order_id, product_id, product_name, quantity_balang, unit_price_sen)
        VALUES (?, ?, ?, ?, ?)`
@@ -471,10 +528,40 @@ ordersRoutes.post('/', async (c) => {
     )
   );
 
-  await c.env.DB.batch(itemStatements);
+  if (initialStatus === 'Selesai') {
+    for (const item of parsed.resolvedItems) {
+      statements.push(
+        c.env.DB.prepare(
+          `UPDATE products SET stock_balang = stock_balang - ?, updated_at = datetime('now') WHERE id = ?`
+        ).bind(item.quantityBalang, item.productId)
+      );
+    }
+  }
+
+  await c.env.DB.batch(statements);
+
+  const warnings: string[] = [];
+  if (initialStatus === 'Selesai') {
+    const productIds = Array.from(
+      new Set(parsed.resolvedItems.map((it) => it.productId))
+    );
+    const placeholders = productIds.map(() => '?').join(', ');
+    const { results: updatedProducts } = await c.env.DB.prepare(
+      `SELECT name, stock_balang FROM products WHERE id IN (${placeholders})`
+    )
+      .bind(...productIds)
+      .all<{ name: string; stock_balang: number }>();
+    for (const prod of updatedProducts) {
+      if (prod.stock_balang < 0) {
+        warnings.push(
+          `"${prod.name}" stock is now ${prod.stock_balang} balang. Record an uli doh batch to replenish stock.`
+        );
+      }
+    }
+  }
 
   const order = await fetchOrderById(c.env.DB, inserted.id);
-  return c.json({ order }, 201);
+  return c.json({ order, warnings }, 201);
 });
 
 ordersRoutes.put('/:id', async (c) => {

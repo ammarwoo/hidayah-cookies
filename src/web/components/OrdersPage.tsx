@@ -20,6 +20,7 @@ const ALL_STATUSES: OrderStatus[] = [
 ];
 
 type StatusFilter = 'all' | 'active' | OrderStatus;
+type PaymentFilter = 'all' | 'unsettled' | PaymentStatus;
 
 export interface OrderItemView {
   id: number;
@@ -81,6 +82,17 @@ function statusBadgeClass(status: OrderStatus): string {
   }
 }
 
+function paymentBadge(status: PaymentStatus): { label: string; cls: string } {
+  switch (status) {
+    case 'unpaid':
+      return { label: 'Unpaid', cls: 'bg-red-100 text-red-800' };
+    case 'deposit':
+      return { label: 'Deposit', cls: 'bg-amber-100 text-amber-900' };
+    case 'paid':
+      return { label: 'Fully Paid', cls: 'bg-emerald-100 text-emerald-800' };
+  }
+}
+
 function nextWorkflowStatus(status: OrderStatus): {
   next: OrderStatus;
   label: string;
@@ -105,9 +117,18 @@ export function OrdersPage() {
   const [warnings, setWarnings] = useState<string[]>([]);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>('all');
   const [searchText, setSearchText] = useState('');
   const [monthFilter, setMonthFilter] = useState('');
 
+  // Inline payment editor state
+  const [paymentEditorOrderId, setPaymentEditorOrderId] = useState<number | null>(
+    null
+  );
+  const [paymentDraftRm, setPaymentDraftRm] = useState('');
+  const [savingPayment, setSavingPayment] = useState(false);
+
+  // Order creation / editing form state
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingOrderId, setEditingOrderId] = useState<number | null>(null);
   const [customerName, setCustomerName] = useState('');
@@ -116,6 +137,9 @@ export function OrdersPage() {
   const [fulfillmentType, setFulfillmentType] = useState<FulfillmentType>('pickup');
   const [deliveryChargeRm, setDeliveryChargeRm] = useState('0.00');
   const [deliveryCostRm, setDeliveryCostRm] = useState('0.00');
+  const [initialPaymentChoice, setInitialPaymentChoice] =
+    useState<PaymentStatus>('unpaid');
+  const [initialDepositRm, setInitialDepositRm] = useState('');
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<LineDraft[]>([]);
   const [saving, setSaving] = useState(false);
@@ -204,13 +228,27 @@ export function OrdersPage() {
         return false;
       }
 
+      if (paymentFilter === 'unsettled') {
+        if (
+          order.status === 'Dibatalkan' ||
+          (order.payment_status !== 'unpaid' && order.payment_status !== 'deposit')
+        ) {
+          return false;
+        }
+      } else if (
+        paymentFilter !== 'all' &&
+        order.payment_status !== paymentFilter
+      ) {
+        return false;
+      }
+
       if (q) {
         const hay = `${order.customer_name} ${order.customer_phone} ${order.notes} #${order.id}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [orders, statusFilter, searchText]);
+  }, [orders, statusFilter, paymentFilter, searchText]);
 
   function createDefaultLine(): LineDraft {
     const first = activeProducts[0] ?? products[0];
@@ -230,6 +268,8 @@ export function OrdersPage() {
     setFulfillmentType('pickup');
     setDeliveryChargeRm('0.00');
     setDeliveryCostRm('0.00');
+    setInitialPaymentChoice(walkIn ? 'paid' : 'unpaid');
+    setInitialDepositRm('');
     setNotes('');
     setLines([createDefaultLine()]);
     setError(null);
@@ -313,7 +353,7 @@ export function OrdersPage() {
     setError(null);
 
     try {
-      const payload = {
+      const basePayload: Record<string, unknown> = {
         customer_name: customerName.trim(),
         customer_phone: customerPhone.trim(),
         order_date: orderDate,
@@ -330,17 +370,30 @@ export function OrdersPage() {
         })),
       };
 
+      if (!editingOrderId) {
+        basePayload.payment_status = initialPaymentChoice;
+        if (initialPaymentChoice === 'deposit') {
+          basePayload.amount_paid_rm = initialDepositRm.trim();
+        }
+      }
+
       const url = editingOrderId ? `/api/orders/${editingOrderId}` : '/api/orders';
       const method = editingOrderId ? 'PUT' : 'POST';
 
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(basePayload),
       });
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as {
+        warnings?: string[];
+        error?: string;
+      };
       if (!res.ok) {
         throw new Error(data.error || 'Failed to save order');
+      }
+      if (data.warnings && data.warnings.length > 0) {
+        setWarnings(data.warnings);
       }
 
       closeForm();
@@ -377,6 +430,31 @@ export function OrdersPage() {
     }
   }
 
+  async function handleQuickPayment(
+    orderId: number,
+    payload: { payment_status?: PaymentStatus; amount_paid_rm?: string }
+  ) {
+    setSavingPayment(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/orders/${orderId}/payment`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to update payment');
+      }
+      setPaymentEditorOrderId(null);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update payment');
+    } finally {
+      setSavingPayment(false);
+    }
+  }
+
   const filterOptions: { key: StatusFilter; label: string }[] = [
     { key: 'all', label: `All (${statusCounts.all ?? 0})` },
     { key: 'active', label: `Active (${statusCounts.active ?? 0})` },
@@ -388,6 +466,14 @@ export function OrdersPage() {
     { key: 'Siap', label: `Siap (${statusCounts.Siap ?? 0})` },
     { key: 'Selesai', label: `Selesai (${statusCounts.Selesai ?? 0})` },
     { key: 'Dibatalkan', label: `Dibatalkan (${statusCounts.Dibatalkan ?? 0})` },
+  ];
+
+  const paymentOptions: { key: PaymentFilter; label: string }[] = [
+    { key: 'all', label: 'All Payments' },
+    { key: 'unsettled', label: 'Unsettled Balance' },
+    { key: 'unpaid', label: 'Unpaid' },
+    { key: 'deposit', label: 'Deposit' },
+    { key: 'paid', label: 'Fully Paid' },
   ];
 
   return (
@@ -455,7 +541,7 @@ export function OrdersPage() {
         </div>
       )}
 
-      {/* Search, Month & Status Filters */}
+      {/* Search, Month, Status & Payment Filters */}
       <div className="space-y-2 rounded-2xl border border-stone-200 bg-white p-3 shadow-sm">
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           <input
@@ -493,6 +579,23 @@ export function OrdersPage() {
               className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
                 statusFilter === opt.key
                   ? 'bg-stone-900 text-white'
+                  : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+          {paymentOptions.map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => setPaymentFilter(opt.key)}
+              className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                paymentFilter === opt.key
+                  ? 'bg-amber-700 text-white'
                   : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
               }`}
             >
@@ -755,6 +858,48 @@ export function OrdersPage() {
               </div>
             )}
 
+            {!editingOrderId && (
+              <div>
+                <label className="block text-xs font-semibold text-stone-700">
+                  Initial Payment
+                </label>
+                <div className="mt-1 grid grid-cols-3 gap-2">
+                  {(['unpaid', 'deposit', 'paid'] as const).map((choice) => (
+                    <button
+                      key={choice}
+                      type="button"
+                      onClick={() => setInitialPaymentChoice(choice)}
+                      className={`rounded-xl border px-2.5 py-2 text-xs font-semibold capitalize ${
+                        initialPaymentChoice === choice
+                          ? 'border-amber-700 bg-amber-50 text-amber-900'
+                          : 'border-stone-300 bg-white text-stone-600'
+                      }`}
+                    >
+                      {choice === 'paid' ? 'Fully Paid' : choice}
+                    </button>
+                  ))}
+                </div>
+                {initialPaymentChoice === 'deposit' && (
+                  <div className="mt-2">
+                    <label className="block text-xs font-semibold text-stone-700">
+                      Deposit Received (RM)
+                    </label>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      min="0.01"
+                      step="0.01"
+                      required
+                      placeholder="e.g. 50.00"
+                      value={initialDepositRm}
+                      onChange={(e) => setInitialDepositRm(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
             <div>
               <label className="block text-xs font-semibold text-stone-700">
                 Notes (optional)
@@ -803,13 +948,15 @@ export function OrdersPage() {
           <p className="mt-1 text-xs text-stone-500">
             {orders.length === 0
               ? 'Record a confirmed WhatsApp order or a walk-in Jualan terus sale.'
-              : 'Try clearing your status or search filters.'}
+              : 'Try clearing your status or payment filters.'}
           </p>
         </div>
       ) : (
         <div className="space-y-3">
           {filteredOrders.map((order) => {
             const nextStep = nextWorkflowStatus(order.status);
+            const pBadge = paymentBadge(order.payment_status);
+            const isEditingPayment = paymentEditorOrderId === order.id;
 
             return (
               <article
@@ -846,13 +993,20 @@ export function OrdersPage() {
                     <p className="text-base font-bold text-stone-900">
                       {formatRM(order.total_sen)}
                     </p>
-                    <span
-                      className={`inline-block rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${statusBadgeClass(
-                        order.status
-                      )}`}
-                    >
-                      {order.status}
-                    </span>
+                    <div className="mt-0.5 flex flex-wrap justify-end gap-1">
+                      <span
+                        className={`inline-block rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${statusBadgeClass(
+                          order.status
+                        )}`}
+                      >
+                        {order.status}
+                      </span>
+                      <span
+                        className={`inline-block rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${pBadge.cls}`}
+                      >
+                        {pBadge.label}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
@@ -893,6 +1047,97 @@ export function OrdersPage() {
                     </li>
                   )}
                 </ul>
+
+                {/* Payment summary & quick actions */}
+                <div className="mt-2.5 rounded-xl border border-stone-100 bg-stone-50/80 px-3 py-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-stone-700">
+                      Received:{' '}
+                      <strong className="text-stone-900">
+                        {formatRM(order.amount_paid_sen)}
+                      </strong>
+                      {order.balance_sen > 0 && (
+                        <span className="ml-2 text-red-700">
+                          · Balance: <strong>{formatRM(order.balance_sen)}</strong>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {order.payment_status !== 'paid' && (
+                        <button
+                          type="button"
+                          disabled={savingPayment}
+                          onClick={() =>
+                            void handleQuickPayment(order.id, {
+                              payment_status: 'paid',
+                            })
+                          }
+                          className="rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                        >
+                          Mark Paid
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isEditingPayment) {
+                            setPaymentEditorOrderId(null);
+                          } else {
+                            setPaymentEditorOrderId(order.id);
+                            setPaymentDraftRm(senToInputRM(order.amount_paid_sen));
+                          }
+                        }}
+                        className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-100"
+                      >
+                        {isEditingPayment ? 'Close' : 'Record Deposit / Edit'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {isEditingPayment && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-stone-200 pt-2">
+                      <label className="text-[11px] font-semibold text-stone-600">
+                        Total RM Received:
+                      </label>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min="0"
+                        step="0.01"
+                        value={paymentDraftRm}
+                        onChange={(e) => setPaymentDraftRm(e.target.value)}
+                        className="w-28 rounded-lg border border-stone-300 bg-white px-2 py-1 text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingPayment}
+                        onClick={() =>
+                          void handleQuickPayment(order.id, {
+                            amount_paid_rm: paymentDraftRm,
+                          })
+                        }
+                        className="rounded-lg bg-amber-700 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-800"
+                      >
+                        Save Amount
+                      </button>
+                      {order.amount_paid_sen > 0 && (
+                        <button
+                          type="button"
+                          disabled={savingPayment}
+                          onClick={() =>
+                            void handleQuickPayment(order.id, {
+                              payment_status: 'unpaid',
+                            })
+                          }
+                          className="rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50"
+                        >
+                          Reset Unpaid
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
 
                 {order.notes && (
                   <p className="mt-2 text-xs text-stone-600">
