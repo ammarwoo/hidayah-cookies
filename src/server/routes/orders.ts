@@ -1,2 +1,539 @@
-// Orders routes placeholder (Feature 5 & 7)
-export {};
+import { Hono } from 'hono';
+import type { Env } from '../../env';
+import type { AuthVariables } from '../auth';
+import { todayMYT } from '../lib/dates';
+import { toSen } from '../lib/money';
+import { suggestedUli } from '../lib/uli';
+
+export const WALK_IN_CUSTOMER = 'Jualan terus';
+
+export const ORDER_STATUSES = [
+  'Baru',
+  'Dalam proses',
+  'Siap',
+  'Selesai',
+  'Dibatalkan',
+] as const;
+export type OrderStatus = (typeof ORDER_STATUSES)[number];
+
+export const PAYMENT_STATUSES = ['unpaid', 'deposit', 'paid'] as const;
+export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
+
+export const FULFILLMENT_TYPES = ['pickup', 'delivery'] as const;
+export type FulfillmentType = (typeof FULFILLMENT_TYPES)[number];
+
+export interface OrderItemDetail {
+  id: number;
+  order_id: number;
+  product_id: number;
+  product_name: string;
+  quantity_balang: number;
+  unit_price_sen: number;
+  line_total_sen: number;
+  default_price_sen: number | null;
+  balang_per_uli: number | null;
+  suggested_uli: number | null;
+}
+
+export interface OrderDetail {
+  id: number;
+  customer_name: string;
+  customer_phone: string;
+  status: OrderStatus;
+  payment_status: PaymentStatus;
+  amount_paid_sen: number;
+  fulfillment_type: FulfillmentType;
+  delivery_charge_sen: number;
+  delivery_cost_sen: number;
+  notes: string;
+  order_date: string;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+  items: OrderItemDetail[];
+  items_subtotal_sen: number;
+  total_sen: number;
+  balance_sen: number;
+}
+
+interface OrderRow {
+  id: number;
+  customer_name: string;
+  customer_phone: string;
+  status: OrderStatus;
+  payment_status: PaymentStatus;
+  amount_paid_sen: number;
+  fulfillment_type: FulfillmentType;
+  delivery_charge_sen: number;
+  delivery_cost_sen: number;
+  notes: string;
+  order_date: string;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface OrderItemRow {
+  id: number;
+  order_id: number;
+  product_id: number;
+  product_name: string;
+  quantity_balang: number;
+  unit_price_sen: number;
+  default_price_sen: number | null;
+  balang_per_uli: number | null;
+}
+
+interface RawItemInput {
+  product_id?: unknown;
+  quantity_balang?: unknown;
+  unit_price_sen?: unknown;
+  unit_price_rm?: unknown;
+}
+
+interface OrderPayload {
+  customer_name?: unknown;
+  is_walk_in?: unknown;
+  customer_phone?: unknown;
+  fulfillment_type?: unknown;
+  delivery_charge_sen?: unknown;
+  delivery_charge_rm?: unknown;
+  delivery_cost_sen?: unknown;
+  delivery_cost_rm?: unknown;
+  notes?: unknown;
+  order_date?: unknown;
+  items?: unknown;
+}
+
+function parseOptionalMoney(
+  senVal: unknown,
+  rmVal: unknown,
+  label: string
+): number | undefined {
+  if (senVal !== undefined && senVal !== null && senVal !== '') {
+    const num = Number(senVal);
+    if (!Number.isInteger(num) || num < 0) {
+      throw new Error(`${label} must be a non-negative integer in sen`);
+    }
+    return num;
+  }
+  if (rmVal !== undefined && rmVal !== null && rmVal !== '') {
+    if (typeof rmVal !== 'number' && typeof rmVal !== 'string') {
+      throw new Error(`${label} must be a valid RM amount`);
+    }
+    return toSen(rmVal);
+  }
+  return undefined;
+}
+
+function hydrateOrders(
+  orderRows: OrderRow[],
+  itemRows: OrderItemRow[]
+): OrderDetail[] {
+  const itemsByOrder = new Map<number, OrderItemDetail[]>();
+  for (const row of itemRows) {
+    const lineTotal = row.quantity_balang * row.unit_price_sen;
+    const item: OrderItemDetail = {
+      id: row.id,
+      order_id: row.order_id,
+      product_id: row.product_id,
+      product_name: row.product_name,
+      quantity_balang: row.quantity_balang,
+      unit_price_sen: row.unit_price_sen,
+      line_total_sen: lineTotal,
+      default_price_sen: row.default_price_sen,
+      balang_per_uli: row.balang_per_uli,
+      suggested_uli:
+        row.balang_per_uli && row.balang_per_uli > 0
+          ? suggestedUli(row.quantity_balang, row.balang_per_uli)
+          : null,
+    };
+    const list = itemsByOrder.get(row.order_id) ?? [];
+    list.push(item);
+    itemsByOrder.set(row.order_id, list);
+  }
+
+  return orderRows.map((order) => {
+    const items = itemsByOrder.get(order.id) ?? [];
+    const itemsSubtotal = items.reduce((sum, it) => sum + it.line_total_sen, 0);
+    const deliveryCharge =
+      order.fulfillment_type === 'delivery' ? order.delivery_charge_sen : 0;
+    const totalSen = itemsSubtotal + deliveryCharge;
+    const balanceSen = Math.max(0, totalSen - order.amount_paid_sen);
+
+    return {
+      ...order,
+      items,
+      items_subtotal_sen: itemsSubtotal,
+      total_sen: totalSen,
+      balance_sen: balanceSen,
+    };
+  });
+}
+
+export async function fetchOrderById(
+  db: D1Database,
+  id: number
+): Promise<OrderDetail | null> {
+  const orderRow = await db
+    .prepare(`SELECT * FROM orders WHERE id = ?`)
+    .bind(id)
+    .first<OrderRow>();
+  if (!orderRow) return null;
+
+  const { results: itemRows } = await db
+    .prepare(
+      `SELECT
+         oi.id,
+         oi.order_id,
+         oi.product_id,
+         oi.product_name,
+         oi.quantity_balang,
+         oi.unit_price_sen,
+         p.price_sen AS default_price_sen,
+         p.balang_per_uli AS balang_per_uli
+       FROM order_items oi
+       LEFT JOIN products p ON p.id = oi.product_id
+       WHERE oi.order_id = ?
+       ORDER BY oi.id ASC`
+    )
+    .bind(id)
+    .all<OrderItemRow>();
+
+  return hydrateOrders([orderRow], itemRows)[0] ?? null;
+}
+
+async function validateAndResolveOrderInput(
+  db: D1Database,
+  body: OrderPayload
+) {
+  const isWalkIn = body.is_walk_in === true;
+  const rawCustomerName =
+    typeof body.customer_name === 'string' ? body.customer_name.trim() : '';
+  const customerName = isWalkIn
+    ? WALK_IN_CUSTOMER
+    : rawCustomerName;
+
+  if (!customerName) {
+    throw new Error('Customer name is required (or use "Jualan terus")');
+  }
+
+  const customerPhone =
+    typeof body.customer_phone === 'string' ? body.customer_phone.trim() : '';
+
+  const fulfillmentRaw =
+    body.fulfillment_type === undefined ? 'pickup' : body.fulfillment_type;
+  if (fulfillmentRaw !== 'pickup' && fulfillmentRaw !== 'delivery') {
+    throw new Error('Fulfillment type must be "pickup" or "delivery"');
+  }
+  const fulfillmentType: FulfillmentType = fulfillmentRaw;
+
+  const deliveryChargeSen =
+    fulfillmentType === 'delivery'
+      ? (parseOptionalMoney(
+          body.delivery_charge_sen,
+          body.delivery_charge_rm,
+          'Delivery charge'
+        ) ?? 0)
+      : 0;
+
+  const deliveryCostSen =
+    fulfillmentType === 'delivery'
+      ? (parseOptionalMoney(
+          body.delivery_cost_sen,
+          body.delivery_cost_rm,
+          'Real delivery cost'
+        ) ?? 0)
+      : 0;
+
+  const notes = typeof body.notes === 'string' ? body.notes.trim() : '';
+
+  const orderDate =
+    typeof body.order_date === 'string' && body.order_date.trim() !== ''
+      ? body.order_date.trim()
+      : todayMYT();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(orderDate)) {
+    throw new Error('Order date must be in YYYY-MM-DD format');
+  }
+
+  if (!Array.isArray(body.items) || body.items.length === 0) {
+    throw new Error('Order must contain at least one product item');
+  }
+
+  const rawItems = body.items as RawItemInput[];
+  const productIds = Array.from(
+    new Set(
+      rawItems.map((it) => {
+        const pid = Number(it.product_id);
+        if (!Number.isInteger(pid) || pid <= 0) {
+          throw new Error('Each order item must specify a valid product_id');
+        }
+        return pid;
+      })
+    )
+  );
+
+  const placeholders = productIds.map(() => '?').join(', ');
+  const { results: productRows } = await db
+    .prepare(
+      `SELECT id, name, price_sen FROM products WHERE id IN (${placeholders})`
+    )
+    .bind(...productIds)
+    .all<{ id: number; name: string; price_sen: number }>();
+
+  const productsMap = new Map(productRows.map((p) => [p.id, p]));
+
+  const resolvedItems = rawItems.map((raw) => {
+    const pid = Number(raw.product_id);
+    const product = productsMap.get(pid);
+    if (!product) {
+      throw new Error(`Product ID ${pid} does not exist`);
+    }
+
+    const qty = Number(raw.quantity_balang);
+    if (!Number.isInteger(qty) || qty <= 0) {
+      throw new Error(
+        `Quantity for "${product.name}" must be a whole number greater than 0`
+      );
+    }
+
+    const overridePrice = parseOptionalMoney(
+      raw.unit_price_sen,
+      raw.unit_price_rm,
+      `Unit price for "${product.name}"`
+    );
+
+    return {
+      productId: product.id,
+      productName: product.name,
+      quantityBalang: qty,
+      unitPriceSen: overridePrice ?? product.price_sen,
+    };
+  });
+
+  return {
+    customerName,
+    customerPhone,
+    fulfillmentType,
+    deliveryChargeSen,
+    deliveryCostSen,
+    notes,
+    orderDate,
+    resolvedItems,
+  };
+}
+
+export const ordersRoutes = new Hono<{
+  Bindings: Env;
+  Variables: AuthVariables;
+}>();
+
+ordersRoutes.get('/', async (c) => {
+  const { results: orderRows } = await c.env.DB.prepare(
+    `SELECT * FROM orders ORDER BY order_date DESC, id DESC`
+  ).all<OrderRow>();
+
+  if (orderRows.length === 0) {
+    return c.json({ orders: [] });
+  }
+
+  const { results: itemRows } = await c.env.DB.prepare(
+    `SELECT
+       oi.id,
+       oi.order_id,
+       oi.product_id,
+       oi.product_name,
+       oi.quantity_balang,
+       oi.unit_price_sen,
+       p.price_sen AS default_price_sen,
+       p.balang_per_uli AS balang_per_uli
+     FROM order_items oi
+     LEFT JOIN products p ON p.id = oi.product_id
+     ORDER BY oi.id ASC`
+  ).all<OrderItemRow>();
+
+  return c.json({ orders: hydrateOrders(orderRows, itemRows) });
+});
+
+ordersRoutes.get('/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  if (!Number.isInteger(id) || id <= 0) {
+    return c.json({ error: 'Invalid order ID' }, 400);
+  }
+
+  const order = await fetchOrderById(c.env.DB, id);
+  if (!order) {
+    return c.json({ error: 'Order not found' }, 404);
+  }
+  return c.json({ order });
+});
+
+ordersRoutes.post('/', async (c) => {
+  let body: OrderPayload;
+  try {
+    body = (await c.req.json()) as OrderPayload;
+  } catch {
+    return c.json({ error: 'Invalid JSON request body' }, 400);
+  }
+
+  let parsed: Awaited<ReturnType<typeof validateAndResolveOrderInput>>;
+  try {
+    parsed = await validateAndResolveOrderInput(c.env.DB, body);
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : 'Invalid order input' },
+      400
+    );
+  }
+
+  const inserted = await c.env.DB.prepare(
+    `INSERT INTO orders (
+       customer_name,
+       customer_phone,
+       fulfillment_type,
+       delivery_charge_sen,
+       delivery_cost_sen,
+       notes,
+       order_date
+     ) VALUES (?, ?, ?, ?, ?, ?, ?)
+     RETURNING id`
+  )
+    .bind(
+      parsed.customerName,
+      parsed.customerPhone,
+      parsed.fulfillmentType,
+      parsed.deliveryChargeSen,
+      parsed.deliveryCostSen,
+      parsed.notes,
+      parsed.orderDate
+    )
+    .first<{ id: number }>();
+
+  if (!inserted) {
+    return c.json({ error: 'Failed to create order' }, 500);
+  }
+
+  const itemStatements = parsed.resolvedItems.map((item) =>
+    c.env.DB.prepare(
+      `INSERT INTO order_items (order_id, product_id, product_name, quantity_balang, unit_price_sen)
+       VALUES (?, ?, ?, ?, ?)`
+    ).bind(
+      inserted.id,
+      item.productId,
+      item.productName,
+      item.quantityBalang,
+      item.unitPriceSen
+    )
+  );
+
+  await c.env.DB.batch(itemStatements);
+
+  const order = await fetchOrderById(c.env.DB, inserted.id);
+  return c.json({ order }, 201);
+});
+
+ordersRoutes.put('/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  if (!Number.isInteger(id) || id <= 0) {
+    return c.json({ error: 'Invalid order ID' }, 400);
+  }
+
+  const existing = await fetchOrderById(c.env.DB, id);
+  if (!existing) {
+    return c.json({ error: 'Order not found' }, 404);
+  }
+
+  let body: OrderPayload;
+  try {
+    body = (await c.req.json()) as OrderPayload;
+  } catch {
+    return c.json({ error: 'Invalid JSON request body' }, 400);
+  }
+
+  let parsed: Awaited<ReturnType<typeof validateAndResolveOrderInput>>;
+  try {
+    parsed = await validateAndResolveOrderInput(c.env.DB, body);
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : 'Invalid order input' },
+      400
+    );
+  }
+
+  // Reconcilepayment_status if total changed relative to existing amount_paid_sen
+  const newSubtotal = parsed.resolvedItems.reduce(
+    (sum, it) => sum + it.quantityBalang * it.unitPriceSen,
+    0
+  );
+  const newTotal = newSubtotal + parsed.deliveryChargeSen;
+  let nextPaymentStatus: PaymentStatus = existing.payment_status;
+  if (existing.amount_paid_sen <= 0) {
+    nextPaymentStatus = 'unpaid';
+  } else if (existing.amount_paid_sen >= newTotal && newTotal > 0) {
+    nextPaymentStatus = 'paid';
+  } else {
+    nextPaymentStatus = 'deposit';
+  }
+
+  const statements: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `UPDATE orders
+       SET customer_name = ?,
+           customer_phone = ?,
+           fulfillment_type = ?,
+           delivery_charge_sen = ?,
+           delivery_cost_sen = ?,
+           notes = ?,
+           order_date = ?,
+           payment_status = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).bind(
+      parsed.customerName,
+      parsed.customerPhone,
+      parsed.fulfillmentType,
+      parsed.deliveryChargeSen,
+      parsed.deliveryCostSen,
+      parsed.notes,
+      parsed.orderDate,
+      nextPaymentStatus,
+      id
+    ),
+    c.env.DB.prepare(`DELETE FROM order_items WHERE order_id = ?`).bind(id),
+    ...parsed.resolvedItems.map((item) =>
+      c.env.DB.prepare(
+        `INSERT INTO order_items (order_id, product_id, product_name, quantity_balang, unit_price_sen)
+         VALUES (?, ?, ?, ?, ?)`
+      ).bind(
+        id,
+        item.productId,
+        item.productName,
+        item.quantityBalang,
+        item.unitPriceSen
+      )
+    ),
+  ];
+
+  // If this order was already marked Selesai, keep finished-goods stock in sync when items change
+  if (existing.status === 'Selesai') {
+    for (const oldItem of existing.items) {
+      statements.push(
+        c.env.DB.prepare(
+          `UPDATE products SET stock_balang = stock_balang + ?, updated_at = datetime('now') WHERE id = ?`
+        ).bind(oldItem.quantity_balang, oldItem.product_id)
+      );
+    }
+    for (const newItem of parsed.resolvedItems) {
+      statements.push(
+        c.env.DB.prepare(
+          `UPDATE products SET stock_balang = stock_balang - ?, updated_at = datetime('now') WHERE id = ?`
+        ).bind(newItem.quantityBalang, newItem.productId)
+      );
+    }
+  }
+
+  await c.env.DB.batch(statements);
+
+  const order = await fetchOrderById(c.env.DB, id);
+  return c.json({ order });
+});

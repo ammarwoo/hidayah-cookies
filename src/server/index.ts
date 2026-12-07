@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { Env } from '../env';
 import { accessAuth, type AuthVariables } from './auth';
+import { ordersRoutes } from './routes/orders';
 import { productsRoutes } from './routes/products';
 
 export function createApp(authMiddleware = accessAuth) {
@@ -18,6 +19,7 @@ export function createApp(authMiddleware = accessAuth) {
   );
 
   app.route('/api/products', productsRoutes);
+  app.route('/api/orders', ordersRoutes);
 
   app.all('*', (c) => {
     if (c.env.ASSETS) {

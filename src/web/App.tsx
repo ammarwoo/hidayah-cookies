@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { OrdersPage } from './components/OrdersPage';
 import { ProductsPage } from './components/ProductsPage';
 
 interface MeResponse {
@@ -6,9 +7,12 @@ interface MeResponse {
   mode: 'access' | 'dev';
 }
 
+type ActiveTab = 'orders' | 'products';
+
 export function App() {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('orders');
 
   useEffect(() => {
     fetch('/api/me')
@@ -60,15 +64,42 @@ export function App() {
             </div>
           )}
         </div>
+
+        <nav className="mx-auto flex max-w-2xl gap-1 px-4 pb-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('orders')}
+            className={`rounded-xl px-4 py-1.5 text-xs font-semibold transition ${
+              activeTab === 'orders'
+                ? 'bg-amber-700 text-white shadow-sm'
+                : 'text-stone-600 hover:bg-stone-100'
+            }`}
+          >
+            Orders
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('products')}
+            className={`rounded-xl px-4 py-1.5 text-xs font-semibold transition ${
+              activeTab === 'products'
+                ? 'bg-amber-700 text-white shadow-sm'
+                : 'text-stone-600 hover:bg-stone-100'
+            }`}
+          >
+            Products & Recipes
+          </button>
+        </nav>
       </header>
 
       <main className="mx-auto max-w-2xl px-4 py-5">
-        {me ? (
-          <ProductsPage />
-        ) : (
+        {!me ? (
           <div className="rounded-2xl border border-stone-200 bg-white p-6 text-center text-sm text-stone-500">
             Checking owner session...
           </div>
+        ) : activeTab === 'orders' ? (
+          <OrdersPage />
+        ) : (
+          <ProductsPage />
         )}
       </main>
     </div>
