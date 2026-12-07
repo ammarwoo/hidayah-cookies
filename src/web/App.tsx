@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react';
 import { OrdersPage } from './components/OrdersPage';
 import { ProductionPage } from './components/ProductionPage';
 import { ProductsPage } from './components/ProductsPage';
+import { StockPage } from './components/StockPage';
 
 interface MeResponse {
   email: string;
   mode: 'access' | 'dev';
 }
 
-type ActiveTab = 'orders' | 'production' | 'products';
+type ActiveTab = 'orders' | 'production' | 'stock' | 'products';
 
 export function App() {
   const [me, setMe] = useState<MeResponse | null>(null);
@@ -46,6 +47,7 @@ export function App() {
   const tabs: { key: ActiveTab; label: string }[] = [
     { key: 'orders', label: 'Orders' },
     { key: 'production', label: 'Production (Uli)' },
+    { key: 'stock', label: 'Stock' },
     { key: 'products', label: 'Products & Recipes' },
   ];
 
@@ -99,6 +101,8 @@ export function App() {
           <OrdersPage />
         ) : activeTab === 'production' ? (
           <ProductionPage />
+        ) : activeTab === 'stock' ? (
+          <StockPage />
         ) : (
           <ProductsPage />
         )}

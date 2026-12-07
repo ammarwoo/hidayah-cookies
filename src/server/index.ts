@@ -5,6 +5,7 @@ import { ordersRoutes } from './routes/orders';
 import { paymentsRoutes } from './routes/payments';
 import { productionRoutes } from './routes/production';
 import { productsRoutes } from './routes/products';
+import { stockRoutes } from './routes/stock';
 
 export function createApp(authMiddleware = accessAuth) {
   const app = new Hono<{ Bindings: Env; Variables: AuthVariables }>();
@@ -24,6 +25,7 @@ export function createApp(authMiddleware = accessAuth) {
   app.route('/api/orders', ordersRoutes);
   app.route('/api/orders', paymentsRoutes);
   app.route('/api/production', productionRoutes);
+  app.route('/api/stock', stockRoutes);
 
   app.all('*', (c) => {
     if (c.env.ASSETS) {
