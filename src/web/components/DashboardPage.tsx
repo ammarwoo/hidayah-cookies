@@ -45,15 +45,38 @@ function currentMonthMYT(): string {
   return new Date(now.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 7);
 }
 
-export function DashboardPage({
-  onExportSlot,
-}: {
-  onExportSlot?: React.ReactNode;
-}) {
+export function DashboardPage() {
   const [month, setMonth] = useState(currentMonthMYT());
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  async function handleDownloadExcel() {
+    setDownloading(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/export/excel');
+      if (!res.ok) {
+        throw new Error(`Excel export failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const disposition = res.headers.get('Content-Disposition') ?? '';
+      const match = /filename="([^"]+)"/.exec(disposition);
+      a.download = match ? match[1] : 'hidayah-cookies.xlsx';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to export Excel file');
+    } finally {
+      setDownloading(false);
+    }
+  }
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
@@ -103,7 +126,14 @@ export function DashboardPage({
             }}
             className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-stone-800"
           />
-          {onExportSlot}
+          <button
+            type="button"
+            disabled={downloading}
+            onClick={() => void handleDownloadExcel()}
+            className="rounded-xl bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-amber-800 disabled:opacity-50"
+          >
+            {downloading ? 'Exporting...' : 'Download Excel (.xlsx)'}
+          </button>
         </div>
       </div>
 
