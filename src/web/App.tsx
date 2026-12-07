@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { ProductsPage } from './components/ProductsPage';
 
 interface MeResponse {
   email: string;
@@ -7,7 +8,7 @@ interface MeResponse {
 
 export function App() {
   const [me, setMe] = useState<MeResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
     fetch('/api/me')
@@ -19,39 +20,57 @@ export function App() {
       })
       .then(setMe)
       .catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : 'Unable to verify session');
+        setAuthError(err instanceof Error ? err.message : 'Unable to verify session');
       });
   }, []);
 
-  return (
-    <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-4 py-8">
-      <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
-        <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">
-          Hidayah Cookies
-        </p>
-        <h1 className="mt-1 text-2xl font-bold text-stone-900">
-          Business Tracker
-        </h1>
-        <p className="mt-2 text-sm text-stone-600">
-          Orders, dough batches (<em>uli doh</em>), finished-goods stock, monthly
-          expenses, and profit tracking.
-        </p>
+  if (authError) {
+    return (
+      <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-4 py-8">
+        <section className="rounded-2xl border border-red-200 bg-white p-6 shadow-sm">
+          <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">
+            Hidayah Cookies
+          </p>
+          <h1 className="mt-1 text-xl font-bold text-stone-900">Sign-In Required</h1>
+          <p className="mt-2 text-sm text-red-700">{authError}</p>
+        </section>
+      </main>
+    );
+  }
 
-        <div className="mt-5 rounded-xl border border-stone-100 bg-stone-50 px-4 py-3 text-sm">
-          {error ? (
-            <p className="font-medium text-red-700">{error}</p>
-          ) : me ? (
-            <p className="text-stone-700">
-              Signed in as <span className="font-semibold text-stone-900">{me.email}</span>{' '}
-              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
+  return (
+    <div className="min-h-screen bg-stone-50 text-stone-900">
+      <header className="sticky top-0 z-10 border-b border-stone-200 bg-white/95 backdrop-blur">
+        <div className="mx-auto flex max-w-2xl items-center justify-between px-4 py-3">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-700">
+              Hidayah Cookies
+            </p>
+            <h1 className="text-base font-bold text-stone-900">Owner Workspace</h1>
+          </div>
+
+          {me && (
+            <div className="text-right">
+              <p className="max-w-[180px] truncate text-xs font-medium text-stone-700">
+                {me.email}
+              </p>
+              <span className="inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
                 {me.mode === 'access' ? 'Cloudflare Access' : 'Local Dev'}
               </span>
-            </p>
-          ) : (
-            <p className="text-stone-500">Checking owner session...</p>
+            </div>
           )}
         </div>
-      </section>
-    </main>
+      </header>
+
+      <main className="mx-auto max-w-2xl px-4 py-5">
+        {me ? (
+          <ProductsPage />
+        ) : (
+          <div className="rounded-2xl border border-stone-200 bg-white p-6 text-center text-sm text-stone-500">
+            Checking owner session...
+          </div>
+        )}
+      </main>
+    </div>
   );
 }
