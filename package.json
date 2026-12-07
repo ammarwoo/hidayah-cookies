@@ -5,10 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:worker": "wrangler dev",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "db:create": "wrangler d1 create hidayah-cookies-db",
     "db:migrate:local": "wrangler d1 migrations apply hidayah-cookies-db --local -y",
+    "db:migrate:remote": "wrangler d1 migrations apply hidayah-cookies-db --remote",
     "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {

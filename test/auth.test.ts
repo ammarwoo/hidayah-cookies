@@ -87,5 +87,20 @@ describe('Cloudflare Access auth & local dev bypass', () => {
       email: 'hidayah@example.com',
       mode: 'access',
     });
+
+    // When CF_ACCESS_OWNER_EMAIL is set, non-owner valid JWT is rejected with 403
+    const otherToken = await new SignJWT({ email: 'intruder@example.com' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'test-key-1' })
+      .setIssuer('https://hidayah.cloudflareaccess.com')
+      .setAudience('aud-12345')
+      .setExpirationTime('1h')
+      .sign(privateKey);
+
+    const forbiddenRes = await app.request(
+      'http://example.com/api/me',
+      { headers: { 'Cf-Access-Jwt-Assertion': otherToken } },
+      { ...prodEnv, CF_ACCESS_OWNER_EMAIL: 'hidayah@example.com' }
+    );
+    expect(forbiddenRes.status).toBe(403);
   });
 });

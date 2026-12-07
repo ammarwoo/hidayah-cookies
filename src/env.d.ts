@@ -7,6 +7,7 @@ export interface Env {
   ASSETS?: Fetcher;
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
+  CF_ACCESS_OWNER_EMAIL?: string;
   DEV_USER_EMAIL?: string;
 }
 
@@ -17,6 +18,7 @@ declare global {
       ASSETS?: Fetcher;
       CF_ACCESS_TEAM_DOMAIN?: string;
       CF_ACCESS_AUD?: string;
+      CF_ACCESS_OWNER_EMAIL?: string;
       DEV_USER_EMAIL?: string;
       TEST_MIGRATIONS: D1Migration[];
     }

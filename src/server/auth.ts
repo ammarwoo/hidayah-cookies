@@ -56,6 +56,11 @@ export function createAccessAuth(options?: { jwks?: JWTVerifyGetKey }) {
         return c.json({ error: 'Unauthorized: Missing email claim' }, 401);
       }
 
+      const allowedOwner = c.env.CF_ACCESS_OWNER_EMAIL?.trim();
+      if (allowedOwner && email.toLowerCase() !== allowedOwner.toLowerCase()) {
+        return c.json({ error: 'Forbidden: Not the authorized business owner' }, 403);
+      }
+
       c.set('userEmail', email);
       c.set('authMode', 'access');
       await next();
