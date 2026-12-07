@@ -3,6 +3,12 @@
   "name": "hidayah-cookies",
   "main": "src/server/index.ts",
   "compatibility_date": "2026-08-15",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
@@ -13,7 +19,8 @@
     {
       "binding": "DB",
       "database_name": "hidayah-cookies-db",
-      "database_id": "00000000-0000-0000-0000-000000000000"
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
     }
   ]
 }

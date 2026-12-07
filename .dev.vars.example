@@ -1,0 +1,2 @@
+# Local development auth bypass (only used when CF_ACCESS_TEAM_DOMAIN is empty)
+DEV_USER_EMAIL=owner@hidayahcookies.local

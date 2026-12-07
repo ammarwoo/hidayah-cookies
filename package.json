@@ -8,10 +8,12 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "db:migrate:local": "wrangler d1 migrations apply hidayah-cookies-db --local -y",
     "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {
     "hono": "^4.13.23",
+    "jose": "^6.3.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

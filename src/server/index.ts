@@ -1,15 +1,30 @@
 import { Hono } from 'hono';
 import type { Env } from '../env';
+import { accessAuth, type AuthVariables } from './auth';
 
-const app = new Hono<{ Bindings: Env }>();
+export function createApp(authMiddleware = accessAuth) {
+  const app = new Hono<{ Bindings: Env; Variables: AuthVariables }>();
 
-app.get('/api/health', (c) => c.json({ ok: true }));
+  app.get('/api/health', (c) => c.json({ ok: true }));
 
-app.all('*', (c) => {
-  if (c.env.ASSETS) {
-    return c.env.ASSETS.fetch(c.req.raw);
-  }
-  return c.notFound();
-});
+  app.use('/api/*', authMiddleware);
 
+  app.get('/api/me', (c) =>
+    c.json({
+      email: c.get('userEmail'),
+      mode: c.get('authMode'),
+    })
+  );
+
+  app.all('*', (c) => {
+    if (c.env.ASSETS) {
+      return c.env.ASSETS.fetch(c.req.raw);
+    }
+    return c.notFound();
+  });
+
+  return app;
+}
+
+const app = createApp();
 export default app;
