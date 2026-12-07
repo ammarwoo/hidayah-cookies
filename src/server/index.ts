@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { Env } from '../env';
 import { accessAuth, type AuthVariables } from './auth';
+import { dashboardRoutes } from './routes/dashboard';
 import { expensesRoutes } from './routes/expenses';
 import { ordersRoutes } from './routes/orders';
 import { paymentsRoutes } from './routes/payments';
@@ -22,6 +23,7 @@ export function createApp(authMiddleware = accessAuth) {
     })
   );
 
+  app.route('/api/dashboard', dashboardRoutes);
   app.route('/api/products', productsRoutes);
   app.route('/api/orders', ordersRoutes);
   app.route('/api/orders', paymentsRoutes);

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { DashboardPage } from './components/DashboardPage';
 import { ExpensesPage } from './components/ExpensesPage';
 import { OrdersPage } from './components/OrdersPage';
 import { ProductionPage } from './components/ProductionPage';
@@ -10,12 +11,18 @@ interface MeResponse {
   mode: 'access' | 'dev';
 }
 
-type ActiveTab = 'orders' | 'production' | 'stock' | 'expenses' | 'products';
+type ActiveTab =
+  | 'dashboard'
+  | 'orders'
+  | 'production'
+  | 'stock'
+  | 'expenses'
+  | 'products';
 
 export function App() {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<ActiveTab>('orders');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
 
   useEffect(() => {
     fetch('/api/me')
@@ -46,6 +53,7 @@ export function App() {
   }
 
   const tabs: { key: ActiveTab; label: string }[] = [
+    { key: 'dashboard', label: 'Dashboard' },
     { key: 'orders', label: 'Orders' },
     { key: 'production', label: 'Production (Uli)' },
     { key: 'stock', label: 'Stock' },
@@ -99,6 +107,8 @@ export function App() {
           <div className="rounded-2xl border border-stone-200 bg-white p-6 text-center text-sm text-stone-500">
             Checking owner session...
           </div>
+        ) : activeTab === 'dashboard' ? (
+          <DashboardPage />
         ) : activeTab === 'orders' ? (
           <OrdersPage />
         ) : activeTab === 'production' ? (
