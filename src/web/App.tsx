@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { OrdersPage } from './components/OrdersPage';
+import { ProductionPage } from './components/ProductionPage';
 import { ProductsPage } from './components/ProductsPage';
 
 interface MeResponse {
@@ -7,7 +8,7 @@ interface MeResponse {
   mode: 'access' | 'dev';
 }
 
-type ActiveTab = 'orders' | 'products';
+type ActiveTab = 'orders' | 'production' | 'products';
 
 export function App() {
   const [me, setMe] = useState<MeResponse | null>(null);
@@ -42,6 +43,12 @@ export function App() {
     );
   }
 
+  const tabs: { key: ActiveTab; label: string }[] = [
+    { key: 'orders', label: 'Orders' },
+    { key: 'production', label: 'Production (Uli)' },
+    { key: 'products', label: 'Products & Recipes' },
+  ];
+
   return (
     <div className="min-h-screen bg-stone-50 text-stone-900">
       <header className="sticky top-0 z-10 border-b border-stone-200 bg-white/95 backdrop-blur">
@@ -65,29 +72,21 @@ export function App() {
           )}
         </div>
 
-        <nav className="mx-auto flex max-w-2xl gap-1 px-4 pb-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab('orders')}
-            className={`rounded-xl px-4 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'orders'
-                ? 'bg-amber-700 text-white shadow-sm'
-                : 'text-stone-600 hover:bg-stone-100'
-            }`}
-          >
-            Orders
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('products')}
-            className={`rounded-xl px-4 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'products'
-                ? 'bg-amber-700 text-white shadow-sm'
-                : 'text-stone-600 hover:bg-stone-100'
-            }`}
-          >
-            Products & Recipes
-          </button>
+        <nav className="mx-auto flex max-w-2xl gap-1 overflow-x-auto px-4 pb-2">
+          {tabs.map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setActiveTab(tab.key)}
+              className={`shrink-0 rounded-xl px-4 py-1.5 text-xs font-semibold transition ${
+                activeTab === tab.key
+                  ? 'bg-amber-700 text-white shadow-sm'
+                  : 'text-stone-600 hover:bg-stone-100'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </nav>
       </header>
 
@@ -98,6 +97,8 @@ export function App() {
           </div>
         ) : activeTab === 'orders' ? (
           <OrdersPage />
+        ) : activeTab === 'production' ? (
+          <ProductionPage />
         ) : (
           <ProductsPage />
         )}

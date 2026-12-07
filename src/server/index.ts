@@ -3,6 +3,7 @@ import type { Env } from '../env';
 import { accessAuth, type AuthVariables } from './auth';
 import { ordersRoutes } from './routes/orders';
 import { paymentsRoutes } from './routes/payments';
+import { productionRoutes } from './routes/production';
 import { productsRoutes } from './routes/products';
 
 export function createApp(authMiddleware = accessAuth) {
@@ -22,6 +23,7 @@ export function createApp(authMiddleware = accessAuth) {
   app.route('/api/products', productsRoutes);
   app.route('/api/orders', ordersRoutes);
   app.route('/api/orders', paymentsRoutes);
+  app.route('/api/production', productionRoutes);
 
   app.all('*', (c) => {
     if (c.env.ASSETS) {
